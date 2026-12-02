@@ -41,9 +41,11 @@ class TestEnv(abc.ABC):
 
     _registry: ClassVar[list[type[TestEnv]]] = []
     """The collection of ``TestEnv`` types supported."""
-
     _order: ClassVar[int] = 50
     """The preference order of the current ``TestEnv`` type."""
+
+    custom_results: bool = False
+    """Whether we are using custom results."""
 
     @classmethod
     def __init_subclass__(cls) -> None:
@@ -55,6 +57,11 @@ class TestEnv(abc.ABC):
         Main interface to interact with custom tmt test results.
         """
         from .results import Results  # noqa: PLC0415
+
+        if not self.custom_results:
+            logger.warning(
+                "The custom results were not initialized at the construction time.",
+            )
 
         val = Results(self)
         _ = val["/"]
@@ -273,9 +280,11 @@ class TestEnv(abc.ABC):
         """
 
     @classmethod
-    def from_env_variables(cls) -> TestEnv:
+    def from_env_variables(cls, *, custom_results: bool = False) -> TestEnv:
         """
         Get the ``TestEnv`` from the current environment.
+
+        :param custom_results: whether custom tmt test results are used
         """
         for test_env_cls in sorted(
             cls._registry,
@@ -284,6 +293,12 @@ class TestEnv(abc.ABC):
         ):
             if not test_env_cls.is_valid_env():
                 continue
+            test_env = test_env_cls()
+            if custom_results:
+                test_env.custom_results = True
+                # Explicitly initialize the main result so that it would not be
+                # shown as an error when not present.
+                test_env.main_result  # noqa: B018
             return test_env_cls()
         # TODO(python3.11): This should be `assert_never`
         raise AssertionError
