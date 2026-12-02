@@ -1,5 +1,5 @@
 """
-Test environment navigation helpers.
+Main definition of the test environment navigation helper.
 """
 
 from __future__ import annotations
