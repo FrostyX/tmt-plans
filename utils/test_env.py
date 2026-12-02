@@ -17,7 +17,9 @@ from pathlib import Path
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     from collections.abc import Iterable
-    from typing import Any
+    from typing import Any, ClassVar
+
+    import copr.v3
 
     from .results import Results, TmtResult
 
@@ -40,6 +42,16 @@ class TestEnv(abc.ABC):
     """
     Container for various test environment information.
     """
+
+    _registry: ClassVar[list[type[TestEnv]]] = []
+    """The collection of ``TestEnv`` types supported."""
+
+    _order: ClassVar[int] = 50
+    """The preference order of the current ``TestEnv`` type."""
+
+    @classmethod
+    def __init_subclass__(cls) -> None:
+        cls._registry.append(cls)
 
     @functools.cached_property
     def results(self) -> Results:
@@ -258,25 +270,39 @@ class TestEnv(abc.ABC):
         return config
 
     @classmethod
+    @abc.abstractmethod
+    def is_valid_env(cls) -> bool:
+        """
+        Check if the current environment belongs to the current ``TestEnv`` type.
+        """
+
+    @classmethod
     def from_env_variables(cls) -> TestEnv:
         """
         Get the ``TestEnv`` from the current environment.
         """
-        if copr_build_id := os.environ.get("PACKIT_COPR_BUILD_ID"):
-            return CoprTestEnv(int(copr_build_id))
-        if koji_task_id := os.environ.get("KOJI_TASK_ID"):
-            return KojiTestEnv(koji_task_id)
-        logger.warning(
-            "Could not determine the environment, assuming environment variables are "
-            "set.",
-        )
-        return CachedEnv()
+        for test_env_cls in sorted(
+            cls._registry,
+            key=lambda kls: kls._order,  # noqa: SLF001
+            reverse=True,
+        ):
+            if not test_env_cls.is_valid_env():
+                continue
+            return test_env_cls()
+        # TODO(python3.11): This should be `assert_never`
+        raise AssertionError
 
 
 class CachedEnv(TestEnv):
     """
     Test environment that has been previously prepared.
     """
+
+    _order = 0
+
+    @classmethod
+    def is_valid_env(cls) -> bool:
+        return True
 
     @property
     def git_dir(self) -> Path:
@@ -293,8 +319,15 @@ class KojiTestEnv(TestEnv):
     Test environment from a koji (scratch) build.
     """
 
-    def __init__(self, koji_task_id: str) -> None:
-        self.task_id = koji_task_id
+    task_id: str
+    """The koji taskID being tested."""
+
+    @classmethod
+    def is_valid_env(cls) -> bool:
+        return bool(os.environ.get("KOJI_TASK_ID"))
+
+    def __init__(self) -> None:
+        self.task_id = os.environ["KOJI_TASK_ID"]
 
     @functools.cache
     def get_task_info(self) -> str:
@@ -371,11 +404,25 @@ class CoprTestEnv(TestEnv):
     """
 
     # TODO: Currently a packit job is assumed
+    build_id: int
+    """The copr build being tested."""
+    chroot: str
+    """The build chroot we are trying to get."""
+    client: copr.v3.Client
+    """Copr client session."""
 
-    def __init__(self, copr_build_id: int) -> None:
+    @classmethod
+    def is_valid_env(cls) -> bool:
+        return bool(
+            os.environ.get("PACKIT_COPR_BUILD_ID") or os.environ.get("COPR_BUILD_ID"),
+        )
+
+    def __init__(self) -> None:
         from copr.v3 import Client
 
-        self.build_id = copr_build_id
+        self.build_id = int(
+            os.environ.get("PACKIT_COPR_BUILD_ID") or os.environ["COPR_BUILD_ID"],
+        )
         self.chroot = os.environ.get(
             "PACKIT_COPR_CHROOT",
             "fedora-rawhide-x86_64",
