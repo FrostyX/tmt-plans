@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
     from typing import Any, ClassVar
 
-    from .results import Results, TmtResult
+    from ..results import Results, TmtResult
 
 # TODO: Make this more configurable
 logging.basicConfig(level="INFO")
@@ -56,7 +56,7 @@ class TestEnv(abc.ABC):
         """
         Main interface to interact with custom tmt test results.
         """
-        from .results import Results  # noqa: PLC0415
+        from ..results import Results  # noqa: PLC0415
 
         if not self.custom_results:
             logger.warning(
