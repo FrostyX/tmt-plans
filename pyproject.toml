@@ -19,6 +19,7 @@ ignore = [
     "S603",  # subprocess without shell equals true
     "S607",  # start process with partial path
     "TD",  # flake8-todos
+    "TID252",  # relative imports from parent modules
     "TRY400",  # error instead of exception
 ]
 pydocstyle.convention = "pep257"
