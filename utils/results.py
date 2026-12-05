@@ -58,7 +58,7 @@ class Result(enum.IntEnum):
         """
         Convert to basic python types to be saved.
         """
-        return str(self).lower()
+        return self.name.lower()
 
 
 class Results(Mapping[str, "TmtResult"]):
@@ -242,14 +242,17 @@ class TmtResult:
         # Note: doing this manually to keep the dependencies minimal
         # All fields are in the dataclass, we just need to clean it up
         raw_value = asdict(self)
-        for key, value in raw_value.items():
+        for key, value in list(raw_value.items()):
             if key.startswith("_"):
                 # Remove private fields
                 del raw_value[key]
                 # But try to keep fields like `_result`
                 field_key = key.removeprefix("_")
                 if maybe_field := getattr(self, field_key, None):
-                    raw_value[field_key] = maybe_field
+                    if hasattr(maybe_field, "to_raw"):
+                        raw_value[field_key] = maybe_field.to_raw()
+                    else:
+                        raw_value[field_key] = maybe_field
             elif hasattr(value, "to_raw"):
                 # Handle custom classes that need to be converted
                 raw_value[key] = value.to_raw()
