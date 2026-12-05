@@ -12,7 +12,7 @@ from typing import Any
 
 import tomli_w
 
-from utils import Result, TestEnv
+from utils import Result, SomeError, TestEnv
 
 DIR = Path(__file__).parent
 log = logging.getLogger(Path(__file__).name)
@@ -111,7 +111,7 @@ def fedora_review(test_env: TestEnv) -> dict[str, Any]:
     path = test_env.workdir / f"review-{name}/review.json"
     if not path.exists():
         msg = f"Result JSON doesn't exist: {path}"
-        raise RuntimeError(msg)
+        raise SomeError(msg)
     log.info("Result: %s", path)
 
     with path.open() as fp:
@@ -157,11 +157,11 @@ def main(test_env: TestEnv) -> None:
     """
     if not test_env.spec_file:
         msg = "No spec file provided"
-        raise RuntimeError(msg)
+        raise SomeError(msg)
 
     if not test_env.rpms:
         msg = "No RPM files provided"
-        raise RuntimeError(msg)
+        raise SomeError(msg)
 
     # At this point, the RPM packages are already downloaded in `args.workdir`,
     # we just need to copy the .spec next to them
@@ -197,7 +197,7 @@ if __name__ == "__main__":
     except subprocess.CalledProcessError:
         log.error("Fedora-review failed!")
         sys.exit(1)
-    except RuntimeError as ex:
+    except SomeError as ex:
         log.error(str(ex))
         log.error("Fedora-review failed!")
         sys.exit(1)
