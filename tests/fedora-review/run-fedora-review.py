@@ -190,7 +190,7 @@ def main(test_env: TestEnv) -> None:
 
 
 if __name__ == "__main__":
-    env = TestEnv.from_env_variables()
+    env = TestEnv.from_env_variables(custom_results=True)
 
     try:
         main(env)

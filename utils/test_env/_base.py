@@ -1,5 +1,5 @@
 """
-Test environment navigation helpers.
+Main definition of the test environment navigation helper.
 """
 
 from __future__ import annotations
@@ -8,8 +8,6 @@ import abc
 import functools
 import logging
 import os
-import re
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -17,7 +15,7 @@ from pathlib import Path
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     from collections.abc import Iterable
-    from typing import Any
+    from typing import Any, ClassVar
 
     from .results import Results, TmtResult
 
@@ -41,12 +39,29 @@ class TestEnv(abc.ABC):
     Container for various test environment information.
     """
 
+    _registry: ClassVar[list[type[TestEnv]]] = []
+    """The collection of ``TestEnv`` types supported."""
+    _order: ClassVar[int] = 50
+    """The preference order of the current ``TestEnv`` type."""
+
+    custom_results: bool = False
+    """Whether we are using custom results."""
+
+    @classmethod
+    def __init_subclass__(cls) -> None:
+        cls._registry.append(cls)
+
     @functools.cached_property
     def results(self) -> Results:
         """
         Main interface to interact with custom tmt test results.
         """
         from .results import Results  # noqa: PLC0415
+
+        if not self.custom_results:
+            logger.warning(
+                "The custom results were not initialized at the construction time.",
+            )
 
         val = Results(self)
         _ = val["/"]
@@ -258,25 +273,47 @@ class TestEnv(abc.ABC):
         return config
 
     @classmethod
-    def from_env_variables(cls) -> TestEnv:
+    @abc.abstractmethod
+    def is_valid_env(cls) -> bool:
+        """
+        Check if the current environment belongs to the current ``TestEnv`` type.
+        """
+
+    @classmethod
+    def from_env_variables(cls, *, custom_results: bool = False) -> TestEnv:
         """
         Get the ``TestEnv`` from the current environment.
+
+        :param custom_results: whether custom tmt test results are used
         """
-        if copr_build_id := os.environ.get("PACKIT_COPR_BUILD_ID"):
-            return CoprTestEnv(int(copr_build_id))
-        if koji_task_id := os.environ.get("KOJI_TASK_ID"):
-            return KojiTestEnv(koji_task_id)
-        logger.warning(
-            "Could not determine the environment, assuming environment variables are "
-            "set.",
-        )
-        return CachedEnv()
+        for test_env_cls in sorted(
+            cls._registry,
+            key=lambda kls: kls._order,  # noqa: SLF001
+            reverse=True,
+        ):
+            if not test_env_cls.is_valid_env():
+                continue
+            test_env = test_env_cls()
+            if custom_results:
+                test_env.custom_results = True
+                # Explicitly initialize the main result so that it would not be
+                # shown as an error when not present.
+                test_env.main_result  # noqa: B018
+            return test_env_cls()
+        # TODO(python3.11): This should be `assert_never`
+        raise AssertionError
 
 
 class CachedEnv(TestEnv):
     """
     Test environment that has been previously prepared.
     """
+
+    _order = 0
+
+    @classmethod
+    def is_valid_env(cls) -> bool:
+        return True
 
     @property
     def git_dir(self) -> Path:
@@ -286,147 +323,3 @@ class CachedEnv(TestEnv):
     def get_rpms(self) -> None:
         # Nothing to do the rpms should already be there
         pass
-
-
-class KojiTestEnv(TestEnv):
-    """
-    Test environment from a koji (scratch) build.
-    """
-
-    def __init__(self, koji_task_id: str) -> None:
-        self.task_id = koji_task_id
-
-    @functools.cache
-    def get_task_info(self) -> str:
-        """
-        Get the ``koji taskinfo``.
-        """
-        # TODO: Maybe we can parse this better
-        result = subprocess.run(
-            [
-                "koji",
-                "taskinfo",
-                "-v",
-                self.task_id,
-            ],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        task_info = result.stdout
-        task_error = result.stderr
-        logger.info("Task info output:\n%s\nTask error:\n%s", task_info, task_error)
-        return task_info
-
-    @functools.cached_property
-    def dist_git_path(self) -> Path:
-        """
-        Dist-git path from src.fedoraproject.org.
-        """
-        if dist_git_path_env := os.environ.get("DIST_GIT_PATH"):
-            return Path(dist_git_path_env)
-
-        source_match_obj = re.search(r"Source:\s*(.*)", self.get_task_info())
-        if source_match_obj is None:
-            logger.error(
-                "Could not find 'Source:' in koji taskinfo output. Maybe a 500 error? "
-                "Please retry.",
-            )
-            raise SystemExit(1)
-        source = source_match_obj.group(1)
-        source_match = re.search(r"git\+(?P<url>.*)#(?P<ref>.*)", source)
-        assert source_match is not None
-        repo_url = source_match.group("url")
-        repo_ref = source_match.group("ref")
-
-        # Clone the dist-git used in the build
-        dist_git_path = self.workdir / "dist-git"
-        subprocess.run(
-            ["git", "clone", repo_url, dist_git_path],
-            check=True,
-        )
-        subprocess.run(
-            ["git", "checkout", "-d", repo_ref],
-            cwd=dist_git_path,
-            check=True,
-        )
-        self.save_env("DIST_GIT_PATH", dist_git_path)
-        return dist_git_path
-
-    def get_rpms(self) -> None:
-        subprocess.run(
-            ["koji", "download-task", self.task_id],
-            cwd=self.workdir,
-            check=True,
-        )
-
-    @property
-    def git_dir(self) -> Path:
-        return self.dist_git_path
-
-
-class CoprTestEnv(TestEnv):
-    """
-    Test environment from a copr build.
-    """
-
-    # TODO: Currently a packit job is assumed
-
-    def __init__(self, copr_build_id: int) -> None:
-        from copr.v3 import Client
-
-        self.build_id = copr_build_id
-        self.chroot = os.environ.get(
-            "PACKIT_COPR_CHROOT",
-            "fedora-rawhide-x86_64",
-        )
-        self.client = Client.create_from_config_file()
-
-    @property
-    def git_dir(self) -> Path:
-        return self.packit_git_dir
-
-    @functools.cached_property
-    def packit_git_dir(self) -> Path:
-        """
-        Download the git from the packit folder.
-        """
-        # TODO: This would not be a dist-git, what name to give?
-        if dist_git_path_env := os.environ.get("DIST_GIT_PATH"):
-            return Path(dist_git_path_env)
-
-        try:
-            url = os.environ["PACKIT_TARGET_URL"]
-            ref = os.environ["PACKIT_TARGET_SHA"]
-        except KeyError as err:
-            logger.error("Did not find expected packit environment variables!")
-            raise SystemExit(2) from err
-        dist_git_path = self.workdir / "dist-git"
-        subprocess.run(
-            ["git", "clone", url, dist_git_path],
-            check=True,
-        )
-        subprocess.run(
-            ["git", "checkout", "-d", ref],
-            cwd=dist_git_path,
-            check=True,
-        )
-        # TODO: navigate to the actual `specfile_path` of the requested project
-        self.save_env("DIST_GIT_PATH", dist_git_path)
-        return dist_git_path
-
-    def get_rpms(self) -> None:
-        import requests
-
-        urls = self.client.build_chroot_proxy.get_results_urls(
-            self.build_id,
-            self.chroot,
-        )
-        for url in urls:
-            name = url.rsplit("/", 1)[-1]
-            dst = self.workdir / name
-
-            logger.info("Downloading: %s/%s", self.workdir, name)
-            response = requests.get(url)
-            response.raise_for_status()
-            dst.write_bytes(response.content)
