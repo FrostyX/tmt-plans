@@ -61,16 +61,34 @@ class CoprTestEnv(TestEnv):
         """
         Download the git from the packit folder.
         """
+        import requests
+
         # TODO: This would not be a dist-git, what name to give?
         if dist_git_path_env := os.environ.get("DIST_GIT_PATH"):
             return Path(dist_git_path_env)
 
-        try:
-            url = os.environ["PACKIT_TARGET_URL"]
-            ref = os.environ["PACKIT_TARGET_SHA"]
-        except KeyError as err:
-            logger.error("Did not find expected packit environment variables!")
-            raise SystemExit(2) from err
+        url = os.environ.get("PACKIT_TARGET_URL")
+        ref = os.environ.get("PACKIT_TARGET_SHA")
+        if not url or not ref:
+            # The values are not exposed in the public Copr API. We can
+            # workaround it by querying the API that Copr itself uses when
+            # building the package. It is fairly stable and will serve us well
+            # until this RFE is implemented:
+            # https://github.com/fedora-copr/copr/issues/4638
+            response = requests.get(
+                "{}/backend/get-build-task/{}-{}".format(
+                    self.client.config["copr_url"],
+                    self.build_id,
+                    self.chroot,
+                ),
+            )
+            if not response.ok:
+                logger.error("Couldn't query Copr for DistGit URL and ref")
+                raise SystemExit(2)
+            data = response.json()
+            url = url or data["git_repo"]
+            ref = ref or data["git_hash"]
+
         dist_git_path = self.workdir / "dist-git"
         subprocess.run(
             ["git", "clone", url, dist_git_path],
