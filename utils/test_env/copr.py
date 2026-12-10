@@ -16,7 +16,7 @@ TYPE_CHECKING = False
 if TYPE_CHECKING:
     import copr.v3
 
-logger = logging.getLogger("tmt_plans.utils.test_env.koji")
+logger = logging.getLogger("tmt_plans.utils.test_env.copr")
 
 
 class CoprTestEnv(TestEnv):
